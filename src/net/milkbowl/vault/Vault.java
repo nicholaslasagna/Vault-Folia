@@ -83,8 +83,8 @@ public class Vault extends JavaPlugin {
     private static final String VAULT_BUKKIT_URL = "https://dev.bukkit.org/projects/Vault";
     private static Logger log;
     private Permission perms;
-    private String newVersionTitle = "";
-    private double newVersion = 0;
+    private volatile String newVersionTitle = "";
+    private volatile double newVersion = 0;
     private double currentVersion = 0;
     private String currentVersionTitle = "";
     private ServicesManager sm;
@@ -94,7 +94,8 @@ public class Vault extends JavaPlugin {
     public void onDisable() {
         // Remove all Service Registrations
         getServer().getServicesManager().unregisterAll(this);
-        Bukkit.getScheduler().cancelTasks(this);
+        Bukkit.getGlobalRegionScheduler().cancelTasks(this);
+        Bukkit.getAsyncScheduler().cancelTasks(this);
     }
 
     @Override
@@ -115,51 +116,51 @@ public class Vault extends JavaPlugin {
         getCommand("vault-info").setExecutor(this);
         getCommand("vault-convert").setExecutor(this);
         getServer().getPluginManager().registerEvents(new VaultListener(), this);
-        // Schedule to check the version every 30 minutes for an update. This is to update the most recent 
-        // version so if an admin reconnects they will be warned about newer versions.
-        this.getServer().getScheduler().runTask(this, new Runnable() {
-
-            @Override
-            public void run() {
-                // Programmatically set the default permission value cause Bukkit doesn't handle plugin.yml properly for Load order STARTUP plugins
-                org.bukkit.permissions.Permission perm = getServer().getPluginManager().getPermission("vault.update");
-                if (perm == null)
-                {
-                    perm = new org.bukkit.permissions.Permission("vault.update");
-                    perm.setDefault(PermissionDefault.OP);
-                    plugin.getServer().getPluginManager().addPermission(perm);
-                }
-                perm.setDescription("Allows a user or the console to check for vault updates");
-
-                getServer().getScheduler().runTaskTimerAsynchronously(plugin, new Runnable() {
-
-                    @Override
-                    public void run() {
-                        if (getServer().getConsoleSender().hasPermission("vault.update") && getConfig().getBoolean("update-check", true)) {
-                            try {
-                            	log.info("Checking for Updates ... ");
-                                newVersion = updateCheck(currentVersion);
-                                if (newVersion > currentVersion) {
-                                    log.warning("Stable Version: " + newVersionTitle + " is out!" + " You are still running version: " + currentVersionTitle);
-                                    log.warning("Update at: https://dev.bukkit.org/projects/vault");
-                                } else if (currentVersion > newVersion) {
-                                    log.info("Stable Version: " + newVersionTitle + " | Current Version: " + currentVersionTitle);
-                                }
-                            } catch (Exception e) {
-                                // ignore exceptions
-                            }
-                        }
-                    }
-                }, 0, 432000);
-
-            }
-        });
+        registerUpdatePermission();
+        scheduleUpdateChecks();
 
         // Load up the Plugin metrics
         Metrics metrics = new Metrics(this, 887);
         findCustomData(metrics);
 
         log.info(String.format("Enabled Version %s", getDescription().getVersion()));
+    }
+
+    private void registerUpdatePermission() {
+        // Bukkit does not always load plugin.yml permissions early enough for STARTUP plugins.
+        org.bukkit.permissions.Permission perm = getServer().getPluginManager().getPermission("vault.update");
+        if (perm == null)
+        {
+            perm = new org.bukkit.permissions.Permission("vault.update");
+            perm.setDefault(PermissionDefault.OP);
+            plugin.getServer().getPluginManager().addPermission(perm);
+        }
+        perm.setDescription("Allows a user or the console to check for vault updates");
+    }
+
+    private void scheduleUpdateChecks() {
+        // Check every 30 minutes so reconnecting admins can still see update notices.
+        Bukkit.getGlobalRegionScheduler().runAtFixedRate(this, task -> {
+            if (getServer().getConsoleSender().hasPermission("vault.update") && getConfig().getBoolean("update-check", true)) {
+                Bukkit.getAsyncScheduler().runNow(this, asyncTask -> checkForUpdates());
+            }
+        }, 1L, 432000L);
+    }
+
+    private void checkForUpdates() {
+        try {
+            log.info("Checking for Updates ... ");
+            double latestVersion = updateCheck(currentVersion);
+            newVersion = latestVersion;
+            if (latestVersion > currentVersion) {
+                log.warning("Stable Version: " + newVersionTitle + " is out!" + " You are still running version: " + currentVersionTitle);
+                log.warning("Update at: https://dev.bukkit.org/projects/vault");
+            } else if (currentVersion > latestVersion) {
+                log.info("Stable Version: " + newVersionTitle + " | Current Version: " + currentVersionTitle);
+            }
+        } catch (Exception e) {
+            // ignore exceptions
+        }
     }
 
     /**
